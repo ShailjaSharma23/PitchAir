@@ -1,0 +1,13 @@
+{
+  "name": "clear-air-window-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AWS Lambda backend (Ingest + API) and spatio-temporal confidence scoring engine for Clear Air Window",
+  "scripts": {
+    "test": "node src/test-scoring.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

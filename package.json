@@ -1,0 +1,12 @@
+{
+  "name": "pitchair",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AWS WinterHacks project — confidence-weighted winter smog air-quality advisor for campus cricket captains",
+  "scripts": {
+    "test:scoring": "node backend/src/test-scoring.mjs",
+    "dev": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "preview": "npm --prefix frontend run preview"
+  }
+}

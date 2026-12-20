@@ -1,0 +1,193 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Clear Air Window (AWS WinterHacks) — Serverless campus cricket air-quality
+  advisor using EventBridge, Lambda (Node.js 20), DynamoDB, HTTP API, and Amplify.
+
+Parameters:
+  OpenAqApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: >
+      Optional OpenAQ v3 API key for live physical ground station feeds.
+      Leave blank to use live keyless Open-Meteo forecasts anchored to
+      realistic winter-smog station telemetry profiles.
+  CorsOrigin:
+    Type: String
+    Default: '*'
+    Description: Allowed CORS origin for the AWS Amplify frontend URL.
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Architectures:
+      - arm64
+    Timeout: 30
+    MemorySize: 256
+    Environment:
+      Variables:
+        GROUNDS_TABLE: !Ref ClearAirGroundsTable
+        READINGS_TABLE: !Ref ClearAirReadingsTable
+        SNAPSHOTS_TABLE: !Ref ClearAirSnapshotsTable
+        OPENAQ_API_KEY: !Ref OpenAqApiKey
+
+Resources:
+  # ------------------------------------------------------------------
+  # 1. DynamoDB Tables (Pay-Per-Request — zero idle cost for students)
+  # ------------------------------------------------------------------
+  ClearAirGroundsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-Grounds'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: groundId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: groundId
+          KeyType: HASH
+
+  ClearAirReadingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-Readings'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: groundId
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: groundId
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  ClearAirSnapshotsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-Snapshots'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  # ------------------------------------------------------------------
+  # 2. HTTP API Gateway (low-cost REST layer for Amplify SPA)
+  # ------------------------------------------------------------------
+  ClearAirHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref CorsOrigin
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+
+  # ------------------------------------------------------------------
+  # 3. EventBridge-Scheduled Ingest Lambda (every 15 minutes)
+  # ------------------------------------------------------------------
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-Ingest'
+      CodeUri: ../backend
+      Handler: src/ingest.handler
+      Description: Polls Open-Meteo and optional OpenAQ v3 stations on an EventBridge schedule.
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClearAirGroundsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClearAirReadingsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClearAirSnapshotsTable
+      Events:
+        PollAirQualitySchedule:
+          Type: Schedule
+          Properties:
+            Name: !Sub '${AWS::StackName}-StationPoll15m'
+            Description: Trigger Clear Air Window air-quality station ingestion every 15 minutes.
+            Schedule: rate(15 minutes)
+            Enabled: true
+            Input: '{"source":"aws.events","trigger":"eventbridge-schedule"}'
+
+  # ------------------------------------------------------------------
+  # 4. REST API Lambda (Spatio-temporal confidence scoring engine)
+  # ------------------------------------------------------------------
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-Api'
+      CodeUri: ../backend
+      Handler: src/api.handler
+      Description: Serves confidence-weighted cricket ground air-quality comparisons from DynamoDB.
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClearAirGroundsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClearAirReadingsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClearAirSnapshotsTable
+      Events:
+        GetHealth:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ClearAirHttpApi
+            Path: /api/health
+            Method: GET
+        GetGrounds:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ClearAirHttpApi
+            Path: /api/grounds
+            Method: GET
+        GetGroundDetail:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ClearAirHttpApi
+            Path: /api/grounds/{groundId}
+            Method: GET
+        CreateGround:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ClearAirHttpApi
+            Path: /api/grounds
+            Method: POST
+        RefreshIngest:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ClearAirHttpApi
+            Path: /api/refresh
+            Method: POST
+
+Outputs:
+  ApiEndpoint:
+    Description: Set this URL as VITE_API_URL in AWS Amplify Hosting environment variables.
+    Value: !Sub 'https://${ClearAirHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  IngestFunctionName:
+    Description: EventBridge-triggered ingest Lambda function name.
+    Value: !Ref IngestFunction
+  GroundsTableName:
+    Value: !Ref ClearAirGroundsTable
+  ReadingsTableName:
+    Value: !Ref ClearAirReadingsTable
+  SnapshotsTableName:
+    Value: !Ref ClearAirSnapshotsTable
